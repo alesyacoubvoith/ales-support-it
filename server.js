@@ -11,6 +11,14 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = "0.0.0.0";
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "ADMIN2026";
+
+function verifyAdminPassword(input) {
+  const expected = Buffer.from(String(ADMIN_PASSWORD), "utf8");
+  const actual = Buffer.from(String(input || ""), "utf8");
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
 
 const DATA_DIR = path.join(__dirname, "data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
@@ -441,11 +449,20 @@ api.get("/files/*", (req, res) => {
   res.sendFile(filePath);
 });
 
-// ---------------- Auth (ID only) ----------------
+// ---------------- Auth (ID + password for admins) ----------------
 api.post("/auth/login", (req, res) => {
   const uid = String(req.body?.employee_id || "").trim().toUpperCase();
   const user = DB.users.find((u) => u.id === uid);
   if (!user) return res.status(404).json({ detail: "ID employé introuvable" });
+  if (user.role === "admin") {
+    const pwd = req.body?.password;
+    if (!pwd) {
+      return res.status(401).json({ detail: "Mot de passe administrateur requis", requires_password: true });
+    }
+    if (!verifyAdminPassword(pwd)) {
+      return res.status(401).json({ detail: "Mot de passe administrateur incorrect", requires_password: true });
+    }
+  }
   const ua = String(req.headers["user-agent"] || "");
   const device = ["Mobile", "Android", "iPhone"].some((m) => ua.includes(m)) ? "Mobile" : "Desktop";
   const ip = (req.headers["x-forwarded-for"] ? String(req.headers["x-forwarded-for"]).split(",")[0].trim() : null) || req.ip || "—";
@@ -514,6 +531,19 @@ api.patch("/tickets/:ticketId", (req, res) => {
   ticket.updated_at = nowIso();
   saveDB();
   res.json(ticket);
+});
+
+api.delete("/tickets/:ticketId", (req, res) => {
+  const reqUser = getReqUser(req);
+  if (!reqUser || reqUser.role !== "admin") {
+    return res.status(403).json({ detail: "Seuls les administrateurs peuvent supprimer un ticket" });
+  }
+  const idx = DB.tickets.findIndex((t) => t.id === req.params.ticketId);
+  if (idx === -1) return res.status(404).json({ detail: "Ticket introuvable" });
+  const [removed] = DB.tickets.splice(idx, 1);
+  DB.ticketComments = DB.ticketComments.filter((c) => c.ticket_id !== removed.id);
+  saveDB();
+  res.json({ ok: true });
 });
 
 // ---------------- Admin-only ticket comments ----------------
@@ -693,42 +723,107 @@ api.get("/inventory/template", (_req, res) => {
   res.send(buf);
 });
 
-api.post("/inventory/import", upload.single("file"), (req, res) => {
-  if (!req.file) return res.status(400).json({ detail: "Fichier Excel illisible (.xlsx attendu)" });
-  let wb;
-  try {
-    wb = XLSX.read(req.file.buffer, { type: "buffer" });
-  } catch {
-    return res.status(400).json({ detail: "Fichier Excel illisible (.xlsx attendu)" });
+const stripAccents = (s) =>
+  String(s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+
+const formatExcelDate = (val) => {
+  if (val === null || val === undefined || val === "") return null;
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return val.toISOString().slice(0, 10);
   }
-  const sheetName = wb.SheetNames[0];
-  if (!sheetName) return res.json({ imported: 0 });
-  const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: null });
+  const s = String(val).trim();
+  if (!s) return null;
+  const frMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (frMatch) {
+    const [, d, m, y] = frMatch;
+    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+  const isoMatch = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (isoMatch) {
+    const [, y, m, d] = isoMatch;
+    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  }
+  return s;
+};
+
+function readSpreadsheetRows(buffer, originalname = "") {
+  const ext = path.extname(String(originalname || "")).toLowerCase();
+  const isZip = buffer.length >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+  const isOle = buffer.length >= 2 && buffer[0] === 0xd0 && buffer[1] === 0xcf;
+  let wb;
+  if ((ext === ".csv" || ext === ".txt" || ext === ".tsv") && !isZip && !isOle) {
+    const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
+    const firstLine = text.split(/\r?\n/).find((l) => l.trim()) || "";
+    const semiCount = (firstLine.match(/;/g) || []).length;
+    const commaCount = (firstLine.match(/,/g) || []).length;
+    const tabCount = (firstLine.match(/\t/g) || []).length;
+    const fsOpt = tabCount > semiCount && tabCount > commaCount ? "\t" : semiCount > commaCount ? ";" : ",";
+    wb = XLSX.read(text, { type: "string", FS: fsOpt, cellDates: true });
+  } else {
+    wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
+  }
+  for (const sheetName of wb.SheetNames) {
+    const rawRows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: null });
+    const nonEmpty = rawRows.filter(
+      (r) => Array.isArray(r) && r.some((c) => c !== null && c !== undefined && String(c).trim() !== "")
+    );
+    if (nonEmpty.length > 0) return nonEmpty;
+  }
+  return [];
+}
+
+api.post("/inventory/import", upload.single("file"), (req, res) => {
+  if (!req.file) return res.status(400).json({ detail: "Fichier requis" });
+  let rows;
+  try {
+    rows = readSpreadsheetRows(req.file.buffer, req.file.originalname);
+  } catch {
+    return res.status(400).json({ detail: "Fichier illisible (formats Excel .xlsx/.xls ou .csv attendus)" });
+  }
   if (!rows || rows.length === 0) return res.json({ imported: 0 });
 
-  const header = rows[0].map((c) => (c !== null && c !== undefined ? String(c).trim().toLowerCase() : ""));
+  const header = rows[0].map((c) => stripAccents(c));
   const col = (...names) => {
     for (const n of names) {
-      const idx = header.findIndex((h) => h.includes(n));
+      const idx = header.findIndex((h) => {
+        if (!h) return false;
+        if (h === n) return true;
+        const words = h.split(/[\s\/()°]+/).filter(Boolean);
+        return words.some((w) => w === n || (n.length >= 4 && w.startsWith(n)));
+      });
       if (idx !== -1) return idx;
     }
     return null;
   };
 
-  const ci = {
-    name: col("nom", "name"),
-    category: col("catég", "categ", "cat"),
-    quantity: col("quant", "qté", "qte"),
-    threshold: col("seuil", "alerte", "min"),
-    unit: col("unité", "unite", "unit"),
-    location: col("emplace", "lieu", "location"),
-  };
+  const detectedName = col("nom", "name", "article", "produit", "designation", "libelle", "materiel", "item");
+  const detectedCat = col("categorie", "categ", "famille", "type");
+  const detectedQty = col("quantite", "quant", "qte", "qty", "stock");
+  const detectedThr = col("seuil", "alerte", "min");
+  const detectedUnit = col("unite", "unit");
+  const detectedLoc = col("emplacement", "emplace", "lieu", "location", "armoire", "salle");
 
-  if (ci.name === null) return res.status(400).json({ detail: "Colonne 'Nom' introuvable" });
+  const hasHeader =
+    rows.length > 1 && [detectedName, detectedCat, detectedQty, detectedThr, detectedUnit, detectedLoc].some((x) => x !== null);
+  const ci = hasHeader
+    ? {
+        name: detectedName !== null ? detectedName : 0,
+        category: detectedCat,
+        quantity: detectedQty,
+        threshold: detectedThr,
+        unit: detectedUnit,
+        location: detectedLoc,
+      }
+    : { name: 0, category: 1, quantity: 2, threshold: 3, unit: 4, location: 5 };
 
+  const dataRows = hasHeader ? rows.slice(1) : rows;
   const val = (row, key, def = "") => {
     const idx = ci[key];
-    if (idx === null || idx >= row.length || row[idx] === null || row[idx] === undefined) return def;
+    if (idx === null || idx === undefined || idx >= row.length || row[idx] === null || row[idx] === undefined) return def;
     return row[idx];
   };
   const toInt = (x) => {
@@ -737,12 +832,16 @@ api.post("/inventory/import", upload.single("file"), (req, res) => {
   };
 
   let imported = 0;
-  for (const row of rows.slice(1)) {
-    const name = val(row, "name");
-    if (!name || !String(name).trim()) continue;
+  for (const row of dataRows) {
+    let rawName = val(row, "name");
+    if (!rawName || !String(rawName).trim()) {
+      const fallbackCell = row.find((c) => c !== null && c !== undefined && String(c).trim() !== "");
+      rawName = fallbackCell || "";
+    }
+    if (!String(rawName).trim()) continue;
     DB.inventory.push({
       id: newId(),
-      name: String(name).trim(),
+      name: String(rawName).trim(),
       category: String(val(row, "category", "Autre")).trim() || "Autre",
       quantity: toInt(val(row, "quantity", 0)),
       min_threshold: toInt(val(row, "threshold", 0)),
@@ -789,6 +888,104 @@ api.get("/assets/export", (_req, res) => {
   res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
   res.setHeader("Content-Disposition", "attachment; filename=parc-informatique.xlsx");
   res.send(buf);
+});
+
+api.post("/assets/import", upload.single("file"), (req, res) => {
+  const reqUser = getReqUser(req);
+  if (!reqUser || (reqUser.role !== "admin" && !reqUser.can_access_parc)) {
+    return res.status(403).json({ detail: "Accès au parc informatique non autorisé" });
+  }
+  if (!req.file) return res.status(400).json({ detail: "Fichier requis" });
+  let rows;
+  try {
+    rows = readSpreadsheetRows(req.file.buffer, req.file.originalname);
+  } catch {
+    return res.status(400).json({ detail: "Fichier illisible (formats Excel .xlsx/.xls ou .csv attendus)" });
+  }
+  if (!rows || rows.length === 0) return res.json({ imported: 0 });
+
+  const header = rows[0].map((c) => stripAccents(c));
+  const col = (...names) => {
+    for (const n of names) {
+      const idx = header.findIndex((h) => {
+        if (!h) return false;
+        if (h === n) return true;
+        const words = h.split(/[\s\/()°]+/).filter(Boolean);
+        return words.some((w) => w === n || (n.length >= 4 && w.startsWith(n)));
+      });
+      if (idx !== -1) return idx;
+    }
+    return null;
+  };
+
+  const detected = {
+    name: col("nom", "ref", "reference", "materiel", "equipement", "hostname", "poste", "machine", "designation", "libelle", "name"),
+    type: col("type", "categorie"),
+    imo: col("imo", "immo", "inventaire"),
+    brand: col("marque", "brand", "fabricant"),
+    model: col("modele", "model"),
+    serial: col("serie", "serial", "s/n"),
+    assigned_to: col("affect", "utilisat", "personne", "employe", "attrib", "detenteur", "user", "assigned"),
+    status: col("statut", "etat", "status"),
+    purchase_date: col("achat", "purchase", "date"),
+    warranty_end: col("garantie", "warranty"),
+    notes: col("remarque", "note", "comment", "obs"),
+  };
+
+  const hasHeader = rows.length > 1 && Object.values(detected).some((x) => x !== null);
+  const ci = hasHeader
+    ? { ...detected, name: detected.name !== null ? detected.name : 0 }
+    : {
+        name: 0,
+        type: 1,
+        imo: 2,
+        brand: 3,
+        model: 4,
+        serial: 5,
+        assigned_to: 6,
+        status: 7,
+        purchase_date: 8,
+        warranty_end: 9,
+        notes: 10,
+      };
+
+  const dataRows = hasHeader ? rows.slice(1) : rows;
+  const val = (row, key, def = "") => {
+    const idx = ci[key];
+    if (idx === null || idx === undefined || idx >= row.length || row[idx] === null || row[idx] === undefined) return def;
+    return row[idx];
+  };
+
+  let imported = 0;
+  for (const row of dataRows) {
+    let rawName = val(row, "name");
+    if (!rawName || !String(rawName).trim()) {
+      const fallbackCell = row.find((c) => c !== null && c !== undefined && String(c).trim() !== "");
+      rawName = fallbackCell || "";
+    }
+    if (!String(rawName).trim()) continue;
+
+    const rawType = String(val(row, "type", "")).trim();
+    const rawStatus = String(val(row, "status", "")).trim();
+    DB.assets.push({
+      id: newId(),
+      name: String(rawName).trim(),
+      type: rawType || "Ordinateur",
+      imo: String(val(row, "imo", "")).trim(),
+      brand: String(val(row, "brand", "")).trim(),
+      model: String(val(row, "model", "")).trim(),
+      serial: String(val(row, "serial", "")).trim(),
+      assigned_to: String(val(row, "assigned_to", "")).trim(),
+      status: rawStatus || "En service",
+      purchase_date: formatExcelDate(val(row, "purchase_date", null)),
+      warranty_end: formatExcelDate(val(row, "warranty_end", null)),
+      notes: String(val(row, "notes", "")).trim(),
+      created_at: nowIso(),
+    });
+    imported += 1;
+  }
+  if (imported > 0) saveDB();
+  res.json({ imported });
 });
 
 api.post("/assets", (req, res) => {

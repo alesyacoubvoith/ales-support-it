@@ -21,7 +21,7 @@ api.interceptors.request.use((config) => {
 });
 
 export const endpoints = {
-  login: (employee_id) => api.post("/auth/login", { employee_id }),
+  login: (employee_id, password = "") => api.post("/auth/login", { employee_id, password }),
   users: () => api.get("/users"),
   createUser: (data) => api.post("/users", data),
   deleteUser: (id) => api.delete(`/users/${id}`),
@@ -29,6 +29,7 @@ export const endpoints = {
   tickets: (params) => api.get("/tickets", { params }),
   createTicket: (data) => api.post("/tickets", data),
   updateTicket: (id, data) => api.patch(`/tickets/${id}`, data),
+  deleteTicket: (id) => api.delete(`/tickets/${id}`),
   resolvedTicketStats: () => api.get("/tickets/resolved-stats"),
   ticketAdminComments: (id) => api.get(`/tickets/${id}/admin-comments`),
   addTicketAdminComment: (id, message) => api.post(`/tickets/${id}/admin-comments`, { message }),
@@ -46,6 +47,7 @@ export const endpoints = {
   createAsset: (data) => api.post("/assets", data),
   updateAsset: (id, data) => api.patch(`/assets/${id}`, data),
   deleteAsset: (id) => api.delete(`/assets/${id}`),
+  importAssets: (formData) => api.post("/assets/import", formData),
   exportAssets: () => api.get("/assets/export", { responseType: "blob" }),
   setupNeeded: () => api.get("/setup-needed"),
   setup: (data) => api.post("/setup", data),

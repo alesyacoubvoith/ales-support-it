@@ -244,66 +244,18 @@ export const ParcView = () => {
     }
   };
 
-  const importCsv = async (event) => {
+  const importExcel = async (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
-
+    const fd = new FormData();
+    fd.append("file", file);
+    setImporting(true);
     try {
-      const content = (await file.text()).replace(/^\uFEFF/, "");
-      const lines = content.split(/\r?\n/).filter((line) => line.trim());
-
-      if (lines.length < 2) {
-        toast.error("Le fichier CSV est vide.");
-        return;
-      }
-
-      const separator = lines[0].includes(";") ? ";" : ",";
-      const headers = lines[0].split(separator).map((h) => h.trim().toLowerCase());
-
-      const findColumn = (...names) =>
-        headers.findIndex((h) => names.includes(h));
-
-      const nameIndex = findColumn("nom", "nom / réf", "nomref", "reference");
-
-      if (nameIndex === -1) {
-        toast.error("La colonne Nom est introuvable dans le fichier.");
-        return;
-      }
-
-      setImporting(true);
-      let count = 0;
-
-      for (const line of lines.slice(1)) {
-        const values = line.split(separator).map((v) => v.trim());
-        const get = (...names) => {
-          const index = findColumn(...names);
-          return index >= 0 ? values[index] || "" : "";
-        };
-
-        const name = values[nameIndex];
-        if (!name) continue;
-
-        await endpoints.createAsset({
-          name,
-          type: get("type") || "Ordinateur",
-          imo: get("imo", "code imo", "n° imo"),
-          brand: get("marque"),
-          model: get("modèle", "modele"),
-          serial: get("n° série", "n serie", "numero de serie", "serial"),
-          assigned_to: get("affecté à", "affecte a", "assigned_to"),
-          status: get("statut", "status") || "En service",
-          purchase_date: get("date d'achat", "date achat", "purchase_date") || null,
-          warranty_end: get("fin de garantie", "garantie", "warranty_end") || null,
-          notes: get("remarques", "remarque", "notes"),
-        });
-
-        count++;
-      }
-
-      toast.success(`${count} matériel(s) importé(s) !`);
+      const res = await endpoints.importAssets(fd);
+      toast.success(`${res.data.imported} matériel(s) importé(s) !`);
       load();
-    } catch {
-      toast.error("Erreur pendant l'importation du fichier CSV.");
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Erreur pendant l'importation du fichier.");
     } finally {
       setImporting(false);
       event.target.value = "";
@@ -318,22 +270,23 @@ export const ParcView = () => {
           <p className="text-sm text-slate-500">{assets.length} matériels · ordinateurs, imprimantes, tablettes</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {isAdmin && (
+          {canManageParc && (
             <>
               <input
                 ref={fileInputRef}
+                data-testid="parc-import-input"
                 type="file"
-                accept=".csv,text/csv"
-                onChange={importCsv}
+                onChange={importExcel}
                 className="hidden"
               />
               <button
+                data-testid="parc-import-button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={importing}
                 className="h-10 px-3.5 rounded-lg border border-slate-200 bg-white text-slate-600 text-sm font-medium hover:bg-slate-50 transition-colors flex items-center gap-2 disabled:opacity-60"
               >
                 <Upload className="h-4 w-4" />
-                {importing ? "Importation..." : "Importer CSV"}
+                {importing ? "Importation..." : "Importer Excel / CSV"}
               </button>
             </>
           )}

@@ -1,30 +1,63 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { endpoints } from "@/lib/api";
 import { toast } from "sonner";
-import { ShieldCheck, LogIn, Headset, User, Boxes, Ticket } from "lucide-react";
+import { ShieldCheck, LogIn, Headset, Boxes, Ticket, Lock } from "lucide-react";
 
 export default function Login() {
   const { login } = useAuth();
   const [users, setUsers] = useState([]);
   const [id, setId] = useState("");
+  const [password, setPassword] = useState("");
+  const [forcePassword, setForcePassword] = useState(false);
   const [loading, setLoading] = useState(false);
+  const passwordInputRef = useRef(null);
 
   useEffect(() => {
     endpoints.users().then((r) => setUsers(r.data)).catch(() => {});
   }, []);
 
-  const doLogin = async (employeeId) => {
-    if (!employeeId) return toast.error("Entre ton ID employé");
+  const matchedUser = users.find((u) => u.id === id.trim().toUpperCase());
+  const needsPassword = forcePassword || matchedUser?.role === "admin";
+
+  const doLogin = async (employeeId, pwd = password) => {
+    const cleanId = String(employeeId || "").trim().toUpperCase();
+    if (!cleanId) return toast.error("Entre ton ID employé");
+
+    const target = users.find((u) => u.id === cleanId);
+    if (target?.role === "admin" && !pwd) {
+      setId(target.id);
+      setForcePassword(true);
+      setTimeout(() => passwordInputRef.current?.focus(), 20);
+      return toast.info(`Entre le mot de passe administrateur pour ${target.name}`);
+    }
+
     setLoading(true);
     try {
-      const r = await endpoints.login(employeeId);
+      const r = await endpoints.login(cleanId, pwd);
       login(r.data.user);
       toast.success(`Bienvenue ${r.data.user.name}`);
     } catch (e) {
+      if (e?.response?.data?.requires_password) {
+        setForcePassword(true);
+        setTimeout(() => passwordInputRef.current?.focus(), 20);
+      }
       toast.error(e?.response?.data?.detail || "Connexion impossible");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleQuickSelect = (u) => {
+    if (u.role === "admin") {
+      setId(u.id);
+      setPassword("");
+      setForcePassword(true);
+      setTimeout(() => passwordInputRef.current?.focus(), 20);
+    } else {
+      setForcePassword(false);
+      setPassword("");
+      doLogin(u.id, "");
     }
   };
 
@@ -54,7 +87,7 @@ export default function Login() {
             ))}
           </div>
         </div>
-        <div className="relative z-10 text-xs text-slate-400">Connexion par ID employé — sans mot de passe.</div>
+        <div className="relative z-10 text-xs text-slate-400">Connexion par ID employé — mot de passe requis pour les comptes admin.</div>
       </div>
 
       {/* Right login form */}
@@ -69,26 +102,50 @@ export default function Login() {
           <h2 className="font-display text-2xl font-bold text-slate-900">Connexion</h2>
           <p className="mt-1 text-sm text-slate-500">Saisis ton identifiant employé pour accéder à la plateforme.</p>
 
-          <div className="mt-6">
-            <label className="text-xs uppercase tracking-wider font-semibold text-slate-500">ID Employé</label>
-            <div className="mt-2 flex gap-2">
-              <input
-                data-testid="login-id-input"
-                value={id}
-                onChange={(e) => setId(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && doLogin(id)}
-                placeholder="EMP-001"
-                className="flex-1 h-11 rounded-lg border border-slate-200 bg-white px-4 text-sm font-mono uppercase text-slate-800 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-none"
-              />
-              <button
-                data-testid="login-submit-button"
-                onClick={() => doLogin(id)}
-                disabled={loading}
-                className="h-11 px-5 rounded-lg bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 active:scale-[0.98] transition-colors disabled:opacity-60"
-              >
-                <LogIn className="h-4 w-4" /> Entrer
-              </button>
+          <div className="mt-6 space-y-3">
+            <div>
+              <label className="text-xs uppercase tracking-wider font-semibold text-slate-500">ID Employé</label>
+              <div className="mt-2 flex gap-2">
+                <input
+                  data-testid="login-id-input"
+                  value={id}
+                  onChange={(e) => {
+                    setId(e.target.value);
+                    setForcePassword(false);
+                  }}
+                  onKeyDown={(e) => e.key === "Enter" && doLogin(id)}
+                  placeholder="EMP-001"
+                  className="flex-1 h-11 rounded-lg border border-slate-200 bg-white px-4 text-sm font-mono uppercase text-slate-800 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  data-testid="login-submit-button"
+                  onClick={() => doLogin(id)}
+                  disabled={loading}
+                  className="h-11 px-5 rounded-lg bg-blue-600 text-white text-sm font-semibold flex items-center gap-2 hover:bg-blue-700 active:scale-[0.98] transition-colors disabled:opacity-60"
+                >
+                  <LogIn className="h-4 w-4" /> Entrer
+                </button>
+              </div>
             </div>
+
+            {needsPassword && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3">
+                <label className="text-xs uppercase tracking-wider font-semibold text-blue-800 flex items-center gap-1.5">
+                  <Lock className="h-3.5 w-3.5" /> Mot de passe administrateur
+                </label>
+                <input
+                  ref={passwordInputRef}
+                  data-testid="login-password-input"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && doLogin(id)}
+                  placeholder="••••••••"
+                  className="mt-2 w-full h-10 rounded-lg border border-blue-200 bg-white px-3 text-sm text-slate-800 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+            )}
           </div>
 
           <div className="mt-8">
@@ -98,8 +155,12 @@ export default function Login() {
                 <button
                   key={u.id}
                   data-testid={`login-quick-${u.id}`}
-                  onClick={() => doLogin(u.id)}
-                  className="w-full flex items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 text-left hover:border-blue-300 hover:bg-blue-50/50 transition-colors group"
+                  onClick={() => handleQuickSelect(u)}
+                  className={`w-full flex items-center gap-3 rounded-lg border px-4 py-3 text-left transition-colors group ${
+                    u.role === "admin" && id.trim().toUpperCase() === u.id
+                      ? "border-blue-400 bg-blue-50/70"
+                      : "border-slate-200 bg-white hover:border-blue-300 hover:bg-blue-50/50"
+                  }`}
                 >
                   <div className={`h-9 w-9 rounded-full flex items-center justify-center text-white text-xs font-bold ${u.role === "admin" ? "bg-blue-600" : "bg-slate-400"}`}>
                     {u.name.split(" ").map((p) => p[0]).join("").slice(0, 2)}
@@ -109,7 +170,11 @@ export default function Login() {
                     <div className="text-xs text-slate-500 truncate">{u.title}</div>
                   </div>
                   <div className="flex items-center gap-2">
-                    {u.role === "admin" && <span className="text-[10px] uppercase tracking-wide font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded">Admin</span>}
+                    {u.role === "admin" && (
+                      <span className="text-[10px] uppercase tracking-wide font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded inline-flex items-center gap-1">
+                        <Lock className="h-2.5 w-2.5" /> Admin
+                      </span>
+                    )}
                     <span className="text-xs font-mono text-slate-400">{u.id}</span>
                   </div>
                 </button>

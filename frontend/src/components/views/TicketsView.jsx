@@ -6,24 +6,43 @@ import { formatDateTime } from "@/lib/ui";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { Search, Inbox, Paperclip, Download, Lock, Send } from "lucide-react";
+import { Search, Inbox, Paperclip, Download, Lock, Send, Trash2 } from "lucide-react";
 import { FILE_BASE } from "@/lib/api";
 
 const STATUSES = ["Nouveau", "En cours", "En attente pièce", "Résolu", "Fermé"];
 const ASSIGNEES = [{ id: "EMP-ALES", name: "Ales" }, { id: "EMP-SAM", name: "Sam" }];
 
 export const TicketsView = ({ adminMode }) => {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
+  const canDeleteTickets = Boolean(adminMode && isAdmin);
   const [tickets, setTickets] = useState([]);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("Tous");
   const [selected, setSelected] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     const params = adminMode ? {} : { creator_id: user.id };
     const r = await endpoints.tickets(params);
     setTickets(r.data);
   }, [adminMode, user.id]);
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await endpoints.deleteTicket(deleteTarget.id);
+      toast.success("Ticket supprimé");
+      if (selected?.id === deleteTarget.id) setSelected(null);
+      setDeleteTarget(null);
+      load();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Suppression impossible");
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   useEffect(() => { load(); }, [load]);
 
@@ -74,6 +93,7 @@ export const TicketsView = ({ adminMode }) => {
                 <th className="text-left font-semibold py-3.5 px-4">Priorité</th>
                 <th className="text-left font-semibold py-3.5 px-4">Statut</th>
                 <th className="text-left font-semibold py-3.5 px-4 hidden xl:table-cell">Assigné</th>
+                {canDeleteTickets && <th className="text-right font-semibold py-3.5 px-4">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -93,10 +113,26 @@ export const TicketsView = ({ adminMode }) => {
                   <td className="py-3.5 px-4"><PriorityBadge priority={t.priority} /></td>
                   <td className="py-3.5 px-4"><StatusBadge status={t.status} /></td>
                   <td className="py-3.5 px-4 hidden xl:table-cell text-slate-600">{nameOf(t.assigned_to)}</td>
+                  {canDeleteTickets && (
+                    <td className="py-3.5 px-4 text-right">
+                      <button
+                        type="button"
+                        data-testid={`delete-ticket-${t.id}`}
+                        title="Supprimer le ticket"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteTarget(t);
+                        }}
+                        className="h-8 w-8 rounded-md inline-flex items-center justify-center text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
               {filtered.length === 0 && (
-                <tr><td colSpan={6} className="py-16 text-center text-slate-400">
+                <tr><td colSpan={canDeleteTickets ? 7 : 6} className="py-16 text-center text-slate-400">
                   <Inbox className="h-8 w-8 mx-auto mb-2 text-slate-300" />
                   Aucun ticket
                 </td></tr>
@@ -106,12 +142,49 @@ export const TicketsView = ({ adminMode }) => {
         </div>
       </div>
 
-      <TicketDetail ticket={selected} adminMode={adminMode} onClose={() => setSelected(null)} onUpdated={() => { load(); setSelected(null); }} />
+      <TicketDetail
+        ticket={selected}
+        adminMode={adminMode}
+        onClose={() => setSelected(null)}
+        onUpdated={() => { load(); setSelected(null); }}
+        onRequestDelete={(t) => setDeleteTarget(t)}
+      />
+
+      <Dialog open={!!deleteTarget} onOpenChange={(o) => !o && !deleting && setDeleteTarget(null)}>
+        <DialogContent className="bg-white sm:max-w-md" data-testid="delete-ticket-confirm-modal">
+          <DialogHeader>
+            <DialogTitle className="font-display text-lg text-slate-900">Supprimer ce ticket ?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-slate-600">
+            Le ticket <strong className="text-slate-900">{deleteTarget?.title}</strong> ainsi que ses échanges internes seront définitivement supprimés.
+          </p>
+          <div className="flex justify-end gap-2 mt-4">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setDeleteTarget(null)}
+              className="h-9 px-4 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 transition-colors"
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-delete-ticket-button"
+              disabled={deleting}
+              onClick={confirmDelete}
+              className="h-9 px-4 rounded-lg bg-rose-600 text-white text-sm font-semibold hover:bg-rose-700 transition-colors disabled:opacity-60 inline-flex items-center gap-1.5"
+            >
+              <Trash2 className="h-4 w-4" />
+              {deleting ? "Suppression..." : "Supprimer"}
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };
 
-const TicketDetail = ({ ticket, adminMode, onClose, onUpdated }) => {
+const TicketDetail = ({ ticket, adminMode, onClose, onUpdated, onRequestDelete }) => {
   const { isAdmin, user } = useAuth();
   const canUseAdminChat = Boolean(adminMode && isAdmin);
   const [status, setStatus] = useState("");
@@ -232,9 +305,19 @@ const TicketDetail = ({ ticket, adminMode, onClose, onUpdated }) => {
                     className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:outline-none resize-none"
                   />
                 </div>
-                <button data-testid="detail-save-button" onClick={save} className="w-full h-10 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 active:scale-[0.98] transition-colors">
-                  Enregistrer
-                </button>
+                <div className="flex gap-2">
+                  <button data-testid="detail-save-button" onClick={save} className="flex-1 h-10 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 active:scale-[0.98] transition-colors">
+                    Enregistrer
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="detail-delete-ticket-button"
+                    onClick={() => onRequestDelete?.(ticket)}
+                    className="h-10 px-4 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 text-sm font-semibold hover:bg-rose-100 active:scale-[0.98] transition-colors inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="h-4 w-4" /> Supprimer
+                  </button>
+                </div>
               </div>
 
               <div data-testid="admin-internal-chat" className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 space-y-3">

@@ -104,7 +104,7 @@ export const InventoryView = () => {
           <button data-testid="stock-import-button" onClick={() => fileRef.current?.click()} className="h-10 px-3 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100 transition-colors flex items-center gap-2">
             <Upload className="h-4 w-4" /> Importer Excel
           </button>
-          <input ref={fileRef} data-testid="stock-import-input" type="file" accept=".xlsx" className="hidden" onChange={onImport} />
+          <input ref={fileRef} data-testid="stock-import-input" type="file" className="hidden" onChange={onImport} />
           <button data-testid="add-item-button" onClick={openAdd} className="h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 active:scale-[0.98] transition-colors flex items-center gap-2">
             <Plus className="h-4 w-4" /> Ajouter
           </button>
